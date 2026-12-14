@@ -1,7 +1,7 @@
-from .base import CardTerminal, CashAcceptor, CashDispenser
-from .simulated import SimCardTerminal, SimCashAcceptor, SimDispenser
+from .base import BaggingScale, CardTerminal, CashAcceptor, CashDispenser
+from .simulated import SimBaggingScale, SimCardTerminal, SimCashAcceptor, SimDispenser
 
 __all__ = [
-    "CardTerminal", "CashAcceptor", "CashDispenser",
-    "SimCardTerminal", "SimCashAcceptor", "SimDispenser",
+    "BaggingScale", "CardTerminal", "CashAcceptor", "CashDispenser",
+    "SimBaggingScale", "SimCardTerminal", "SimCashAcceptor", "SimDispenser",
 ]

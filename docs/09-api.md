@@ -27,7 +27,8 @@ All return the new snapshot unless noted.
 | POST | `/api/scan` | `{"code": "2000000000015"}` | Adds an item, or applies a voucher code starting `CL-`. |
 | POST | `/api/qty` | `{"code": "...", "qty": 2}` | Sets a quantity (0 removes). |
 | POST | `/api/pay/cash` | | Opens the cash screen. |
-| POST | `/api/pay/card` | | Starts a card payment for what is left. Answers at once; the result arrives on the WebSocket. |
+| POST | `/api/pay/card` | `{"method": "auto" \| "nfc" \| "emv_pin", "pin": "1234"}` (optional) | Starts a card payment for what is left (`nfc` ≤ €50.00, `emv_pin` + 4-digit `pin` required above). Answers at once; the result arrives on the WebSocket. |
+| POST | `/api/scale/own-bag` | | Tares a customer's own bag (≤ 500 g) before scanning. |
 | POST | `/api/pay/finish` | | Finishes a basket fully paid by vouchers. |
 | POST | `/api/back` | | Leaves the cash screen (only before any cash). |
 | POST | `/api/cancel` | | Clears the basket, or cancels a cash payment and refunds. |
@@ -77,7 +78,7 @@ Customer answers from the HTTP endpoints are the customer view too.
 | Field | Content |
 | --- | --- |
 | `lane` | Lane name. |
-| `session` | `id`, `state`, `lang`, `items` (code, name, name_fr, price, qty), `total`, `cash_in` (pieces), `cash_total`, `card_paid`, `vouchers_in`, `paid`, `remaining`, `change_due`, `change_given` (denom, count), `voucher_out`, `cancelled`, `rounding_gift`. |
+| `session` | `id`, `state`, `lang`, `items` (code, name, name_fr, price, weight_g, vat_bps, qty), `total`, `vat` (ht, vat, ttc, rates), `cash_in` (pieces), `cash_total`, `card_paid`, `card_method`, `nfc_limit`, `vouchers_in`, `paid`, `remaining`, `change_due`, `change_given` (denom, count), `voucher_out`, `cancelled`, `rounding_gift`, `scale`. |
 | `accepted_now` | On the cash screen: every denomination with `ok` true or false. |
 | `message` | Last customer message: `id`, `text`, `text_fr`, `level` (info, ok, warn, error). |
 | `inventory` | `profile`, `recyclers` (denom, count, capacity, low), `cashbox`, `cashbox_pieces`, `cashbox_capacity`, `recycler_value`, `cashbox_value`. |

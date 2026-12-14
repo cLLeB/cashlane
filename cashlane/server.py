@@ -15,7 +15,7 @@ from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
-from .devices import SimCardTerminal, SimCashAcceptor, SimDispenser
+from .devices import SimBaggingScale, SimCardTerminal, SimCashAcceptor, SimDispenser
 from .lane import VOUCHER_PREFIX, Lane, LaneError
 from .emulated import EmulatedMachine
 from .emulators.escpos import PrinterEmu
@@ -34,9 +34,16 @@ DEVICES = os.environ.get("CASHLANE_DEVICES", "simulated")  # or "emulated"
 machine: EmulatedMachine | None = None
 
 
+def _build_scale() -> SimBaggingScale | None:
+    if os.environ.get("CASHLANE_SCALE", "on").lower() in ("off", "0", "false", "no"):
+        return None
+    return SimBaggingScale()
+
+
 def build_lane(data_dir: Path) -> Lane:
     profile = PROFILES[os.environ.get("CASHLANE_PROFILE", DEFAULT_PROFILE)]
-    return Lane(data_dir, SimCashAcceptor(), SimDispenser(), SimCardTerminal(), profile=profile)
+    return Lane(data_dir, SimCashAcceptor(), SimDispenser(), SimCardTerminal(),
+                profile=profile, scale=_build_scale())
 
 
 async def build_emulated_lane(data_dir: Path) -> Lane:
@@ -50,7 +57,7 @@ async def build_emulated_lane(data_dir: Path) -> Lane:
     machine = EmulatedMachine(inventory)
     await machine.start()
     return Lane(data_dir, machine.acceptor, machine.dispenser, SimCardTerminal(),
-                profile=profile, inventory=inventory)
+                profile=profile, inventory=inventory, scale=_build_scale())
 
 
 lane: Lane | None = None if DEVICES == "emulated" else build_lane(DATA)
@@ -108,6 +115,15 @@ class Refill(BaseModel):
 
 class Flag(BaseModel):
     on: bool
+
+
+class Weight(BaseModel):
+    grams: int
+
+
+class CardPay(BaseModel):
+    method: str = "auto"
+    pin: str | None = None
 
 
 async def run(coro):
@@ -187,17 +203,30 @@ async def pay_cash():
 
 
 @app.post("/api/pay/card")
-async def pay_card():
+async def pay_card(body: CardPay | None = None):
+    method = body.method if body else "auto"
+    pin = body.pin if body else None
     # Card authorisation takes a few seconds; answer now, updates follow on the socket.
     async def go():
         try:
-            await lane.pay_card()
+            await lane.pay_card(method=method, pin=pin)
         except LaneError:
             pass
     if lane.session.state not in ("scanning", "cash") or lane.session.remaining == 0:
         raise HTTPException(409, {"en": "Nothing to pay by card", "fr": fr("Nothing to pay by card")})
+    try:
+        if lane.session.state == "scanning":
+            lane.check_scale_ready()
+        lane.validate_card_payment(lane.session.remaining, method, pin)
+    except LaneError as e:
+        raise HTTPException(409, {"en": str(e), "fr": fr(str(e))})
     asyncio.create_task(go())
     return lane.customer_view()
+
+
+@app.post("/api/scale/own-bag")
+async def scale_own_bag():
+    return await run(lane.use_own_bag())
 
 
 @app.post("/api/pay/finish")
@@ -298,6 +327,43 @@ async def sim_clear_fault():
     return await run(lane.clear_fault())
 
 
+@app.post("/api/sim/scale/weight")
+async def sim_scale_weight(body: Weight):
+    if isinstance(lane.scale, SimBaggingScale):
+        await lane.scale.set_weight(body.grams)
+    return lane.customer_view()
+
+
+@app.post("/api/sim/scale/delta")
+async def sim_scale_delta(body: Weight):
+    if isinstance(lane.scale, SimBaggingScale):
+        await lane.scale.add_weight(body.grams)
+    return lane.customer_view()
+
+
+@app.post("/api/sim/scale/match")
+async def sim_scale_match():
+    if isinstance(lane.scale, SimBaggingScale):
+        st = lane.scale_status()
+        if st:
+            await lane.scale.set_weight(lane.scale.tare_grams + st["expected_g"])
+    return lane.customer_view()
+
+
+@app.post("/api/sim/scale/clear")
+async def sim_scale_clear():
+    if isinstance(lane.scale, SimBaggingScale):
+        await lane.scale.set_weight(0)
+    return lane.customer_view()
+
+
+@app.post("/api/sim/scale/fault")
+async def sim_scale_fault(body: Flag):
+    if isinstance(lane.scale, SimBaggingScale):
+        await lane.scale.set_fault("Bagging scale load cell fault" if body.on else None)
+    return lane.customer_view()
+
+
 # staff -----------------------------------------------------------------
 staff = StaffAuth(DATA / "staff.json")
 
@@ -367,6 +433,16 @@ async def op_empty():
 @op.post("/clear-fault")
 async def op_clear():
     return await run(lane.clear_fault())
+
+
+@op.post("/scale/approve")
+async def op_scale_approve():
+    return await run(lane.approve_scale_weight())
+
+
+@op.post("/scale/tare")
+async def op_scale_tare():
+    return await run(lane.staff_tare_scale())
 
 
 app.include_router(op)

@@ -17,7 +17,7 @@ Les pilotes sont construits à partir des protocoles publiés et testés avec de
 | Codes de sécurité des trémies | Certaines trémies refusent de rendre sans. | À ajouter selon le modèle une fois la trémie choisie. |
 | Modèle de temps approximatif | Les secondes par étape de la simulation sont des estimations. | Chronométrer de vraies personnes à une vraie caisse ou une maquette et mettre les chiffres dans `Assumptions`. |
 | Une caisse par serveur | Les magasins ont plusieurs caisses et une seule vue pour le personnel. | Un poste central qui liste les caisses. |
-| Pas de pesée, de balance de zone d'ensachage, de contrôle d'âge, de promotions ni de TVA sur les tickets | Habituel dans les vraies caisses automatiques. | Hors de la question des espèces à laquelle ce prototype répond. |
+| Pas de pesée, de balance de zone d'ensachage, de contrôle d'âge, de promotions ni de TVA sur les tickets | Habituel dans les vraies caisses automatiques. | La balance d'ensachage (`SimBaggingScale`, tare sac personnel, validation personnel), la TVA (5,5 % / 20 % HT/TVA/TTC) et les règles CB NFC/PIN sont désormais intégrées ; le pilote capteur réel, le contrôle d'âge et les promotions restent à faire. |
 | Certification de caisse | Un magasin en France doit utiliser un logiciel de caisse certifié NF525 (ou équivalent). | Le journal scellé est le mécanisme de base ; la certification est une démarche à part. |
 
 ## En pause à la demande

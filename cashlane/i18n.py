@@ -25,6 +25,18 @@ EXACT = {
     "Nothing to pay by card": "Rien à payer par carte",
     "Something is still left to pay": "Il reste encore un montant à payer",
     "Cash already inserted. Pay the rest or cancel for a refund.": "Des espèces ont déjà été insérées. Payez le reste ou annulez pour être remboursé.",
+    "No bagging scale is connected.": "Aucune balance d'ensachage n'est connectée.",
+    "Bagging scale fault. Staff assistance needed.": "Anomalie de la balance d'ensachage. Veuillez appeler le personnel.",
+    "Please place all scanned items in the bagging area.": "Veuillez déposer tous les articles scannés dans la zone d'ensachage.",
+    "Unexpected item in the bagging area. Please remove it or call staff.": "Article inattendu dans la zone d'ensachage. Retirez-le ou appelez le personnel.",
+    "Own bag can only be tared before scanning items.": "Votre sac personnel doit être posé avant de scanner les articles.",
+    "Place your own bag on the bagging area first.": "Posez d'abord votre sac personnel dans la zone d'ensachage.",
+    "Bag is too heavy to tare automatically. Please ask staff for help.": "Sac trop lourd pour une tare automatique. Veuillez appeler le personnel.",
+    "Own bag registered. You can start scanning.": "Sac personnel enregistré. Vous pouvez scanner vos articles.",
+    "Bagging weight approved by staff.": "Poids en zone d'ensachage validé par le personnel.",
+    "Contactless limit is €50.00. Please insert your card and enter your PIN.": "Plafond sans contact de 50,00 € dépassé. Insérez votre carte et saisissez votre code PIN.",
+    "Please enter a valid 4-digit card PIN.": "Veuillez saisir un code PIN valide à 4 chiffres.",
+    "Unknown card payment method.": "Mode de paiement par carte inconnu.",
 }
 
 PATTERNS = [
@@ -70,6 +82,9 @@ STAFF_PATTERNS = [
      r"Journal des ventes modifié ou abîmé à la ligne \1 : chaîne rompue (enregistrement supprimé ou déplacé)"),
     (r"Sales log tampered or damaged at line (\d+): not valid JSON",
      r"Journal des ventes modifié ou abîmé à la ligne \1 : ligne illisible"),
+    (r"Bagging scale overloaded", r"Balance d'ensachage en surcharge"),
+    (r"Bagging scale load cell fault", r"Défaut du capteur de pesée d'ensachage"),
+    (r"Unexpected weight in bagging area \(\+(\d+) g\)", r"Poids inattendu en zone d'ensachage (+\1 g)"),
 ]
 
 
@@ -77,6 +92,9 @@ def fr_staff(text: str) -> str:
     m = re.fullmatch(r"Change payout: (.+)", text)
     if m:
         return "Rendu de monnaie : " + fr_staff(m.group(1))
+    m = re.fullmatch(r"Bagging scale: (.+)", text)
+    if m:
+        return "Balance d'ensachage : " + fr_staff(m.group(1))
     m = re.fullmatch(r"Hopper (\S+) stopped with (\d+) unpaid", text)
     if m:
         n = int(m.group(2))

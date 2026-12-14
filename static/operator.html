@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CashLane · Staff</title>
-  <link rel="stylesheet" href="/static/app.css?v=4">
+  <link rel="stylesheet" href="/static/app.css?v=6">
 </head>
 <body>
   <header class="bar">
@@ -50,6 +50,14 @@
         <ul class="alerts" id="alerts"></ul>
       </section>
       <section class="card">
+        <h2 data-t="scaleTitle">Bagging scale</h2>
+        <div id="scaleInfo" class="muted num"></div>
+        <div class="tools">
+          <button id="approveScale" data-t="approveScale">Approve weight</button>
+          <button id="tareScale" data-t="tareScale">Tare scale</button>
+        </div>
+      </section>
+      <section class="card">
         <h2 data-t="cashbox">Cashbox</h2>
         <div id="cashbox"></div>
       </section>
@@ -60,6 +68,6 @@
       </section>
     </div>
   </div>
-  <script type="module" src="/static/operator.js?v=4"></script>
+  <script type="module" src="/static/operator.js?v=6"></script>
 </body>
 </html>

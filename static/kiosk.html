@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CashLane · Caisse automatique</title>
-  <link rel="stylesheet" href="/static/app.css?v=5">
+  <link rel="stylesheet" href="/static/app.css?v=7">
 </head>
 <body>
   <header class="bar">
@@ -39,9 +39,12 @@
       <div class="row" style="margin-top:8px"><button id="simPrint" data-t="simPrint" hidden></button></div>
       <h3 data-t="simScanner"></h3>
       <div class="tray" id="simScan"></div>
+      <h3 data-t="simScale"></h3>
+      <p id="simScaleReadout" class="num"></p>
+      <div class="row" id="simScaleBtns" style="margin-top:8px"></div>
     </aside>
   </div>
   <div id="toast"></div>
-  <script type="module" src="/static/kiosk.js?v=5"></script>
+  <script type="module" src="/static/kiosk.js?v=7"></script>
 </body>
 </html>

@@ -523,6 +523,7 @@ async function doScan(code, name) {
   localScans++;
   await animScan(name);
   await act("/api/scan", { code });
+  await act("/api/sim/scale/match");
 }
 async function doInsert(denom, fake = false) {
   await animInsert(denom);
@@ -624,7 +625,7 @@ async function resetLane() {
   await act("/api/sim/jam", { on: false });
   await act("/api/sim/card", { on: true });
   await api("/api/sim/paper", { on: true }).then((r) => (paper = r.paper));
-  if (state.devices.dispenser_fault) await act("/api/sim/clear-fault");
+  if (state.devices.dispenser_fault || state.devices.scale_fault) await act("/api/sim/clear-fault");
   const st = state.session.state;
   if (st === "done") await act("/api/new");
   else if (st === "cash") await act(state.session.cash_in.length ? "/api/cancel" : "/api/back");
@@ -632,6 +633,7 @@ async function resetLane() {
   if (state.session.state === "done") await act("/api/new");
   await waitFor(() => state.session.state === "scanning");
   if (state.session.items.length || state.session.vouchers_in.length) await act("/api/cancel");
+  await act("/api/sim/scale/clear");
   clearCup();
   hideReceipt();
 }

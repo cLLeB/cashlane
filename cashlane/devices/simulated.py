@@ -9,7 +9,7 @@ import asyncio
 import random
 
 from ..money import COINS, is_note, label
-from .base import CardTerminal, CashAcceptor, CashDispenser
+from .base import BaggingScale, CardTerminal, CashAcceptor, CashDispenser
 
 NOTE_VALIDATE_S = 0.6
 NOTE_STACK_S = 0.3
@@ -113,3 +113,57 @@ class SimCardTerminal(CardTerminal):
         if self.mode == "decline":
             return False, "Card declined"
         return True, f"AUTH{random.randint(100000, 999999)}"
+
+
+class SimBaggingScale(BaggingScale):
+    """Simulated bagging-area load-cell scale."""
+
+    def __init__(self, max_grams: int = 30000) -> None:
+        super().__init__()
+        self._raw_grams = 0
+        self._tare_grams = 0
+        self._fault: str | None = None
+        self.max_grams = max_grams
+
+    @property
+    def raw_grams(self) -> int:
+        return self._raw_grams
+
+    @property
+    def tare_grams(self) -> int:
+        return self._tare_grams
+
+    @property
+    def grams(self) -> int:
+        return self._raw_grams - self._tare_grams
+
+    @property
+    def fault(self) -> str | None:
+        return self._fault
+
+    async def set_weight(self, raw_grams: int) -> None:
+        self._raw_grams = max(0, int(raw_grams))
+        if self._raw_grams > self.max_grams:
+            self._fault = "Bagging scale overloaded"
+        if self.on_weight:
+            await self.on_weight(self.grams)
+
+    async def add_weight(self, delta_grams: int) -> None:
+        await self.set_weight(max(0, self._raw_grams + int(delta_grams)))
+
+    async def tare(self) -> None:
+        self._tare_grams = self._raw_grams
+
+    async def set_fault(self, reason: str | None) -> None:
+        self._fault = reason
+        if self.on_weight:
+            await self.on_weight(self.grams)
+
+    async def clear_fault(self) -> None:
+        self._fault = None
+        if self._raw_grams > self.max_grams:
+            self._raw_grams = 0
+
+    async def reset(self) -> None:
+        self._raw_grams = 0
+        self._tare_grams = 0

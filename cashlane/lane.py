@@ -23,7 +23,7 @@ from pathlib import Path
 
 from .audit import seal, verify
 from .change import make_change
-from .devices import CardTerminal, CashAcceptor, CashDispenser
+from .devices import BaggingScale, CardTerminal, CashAcceptor, CashDispenser
 from .i18n import fr, fr_staff
 from .inventory import Inventory
 from .money import fmt, fmt_fr, label, value
@@ -31,6 +31,7 @@ from .printer import EscPosPrinter, sale_receipt
 from .profiles import Profile
 
 VOUCHER_PREFIX = "CL-"
+NFC_LIMIT_CENTS = 5000
 
 # What the lane is busy doing, in words a customer understands.
 BUSY_EN = {
@@ -62,6 +63,7 @@ class Session:
     cash_in: list[int] = field(default_factory=list)
     card_paid: int = 0
     card_ref: str | None = None
+    card_method: str | None = None
     vouchers_in: list[dict] = field(default_factory=list)
     change_due: int = 0
     change_given: dict[int, int] = field(default_factory=dict)
@@ -70,6 +72,8 @@ class Session:
     voucher_out: dict | None = None
     cancelled: bool = False
     started: float = field(default_factory=time.time)
+    scale_offset_g: int = 0
+    scale_overrides: int = 0
 
     @property
     def total(self) -> int:
@@ -91,16 +95,42 @@ class Session:
     def remaining(self) -> int:
         return max(0, self.total - self.paid)
 
+    @property
+    def vat_summary(self) -> dict:
+        by_rate: dict[int, int] = {}
+        for i in self.items:
+            bps = int(i.get("vat_bps", 2000))
+            by_rate[bps] = by_rate.get(bps, 0) + i["price"] * i["qty"]
+        rates = []
+        sum_ht = 0
+        sum_vat = 0
+        for bps in sorted(by_rate):
+            ttc = by_rate[bps]
+            ht = round(ttc * 10000 / (10000 + bps))
+            vat = ttc - ht
+            sum_ht += ht
+            sum_vat += vat
+            rates.append({"bps": bps, "ht": ht, "vat": vat, "ttc": ttc})
+        return {"ht": sum_ht, "vat": sum_vat, "ttc": self.total, "rates": rates}
+
 
 class LaneError(Exception):
     pass
 
 
 class Lane:
+    SCALE_MESSAGES = frozenset({
+        "Bagging scale fault. Staff assistance needed.",
+        "Unexpected item in the bagging area. Please remove it or call staff.",
+        "Please place all scanned items in the bagging area.",
+    })
+
     def __init__(self, data_dir: Path, acceptor: CashAcceptor, dispenser: CashDispenser,
                  card: CardTerminal, lane_id: str = "Lane 1", profile: Profile | None = None,
                  inventory: Inventory | None = None, printer: EscPosPrinter | None = None,
-                 journal: bool = True):
+                 journal: bool = True, scale: BaggingScale | None = None,
+                 scale_tolerance_g: int = 35, scale_tolerance_pct: float = 0.05,
+                 own_bag_max_g: int = 500):
         self.journal_enabled = journal  # simulations switch it off for speed
         self.printer = printer
         self.printer_fault: str | None = None
@@ -113,6 +143,12 @@ class Lane:
         acceptor.on_credit = self._on_credit
         acceptor.on_reject = self._on_reject
         acceptor.escrow_check = self.can_accept
+        self.scale = scale
+        self.scale_tolerance_g = scale_tolerance_g
+        self.scale_tolerance_pct = scale_tolerance_pct
+        self.own_bag_max_g = own_bag_max_g
+        if scale is not None:
+            scale.on_weight = self._on_scale_weight
 
         self.catalog = json.loads((data_dir / "catalog.json").read_text(encoding="utf-8"))
         self._by_code = {p.get("barcode") or p["code"]: p for p in self.catalog}
@@ -235,7 +271,11 @@ class Lane:
                     else:
                         self.session.items.append({"code": code, "name": product["name"],
                                                    "name_fr": product.get("name_fr", product["name"]),
-                                                   "price": product["price"], "qty": 1})
+                                                   "price": product["price"],
+                                                   "weight_g": int(product.get("weight_g", 0)),
+                                                   "skip_scale": bool(product.get("skip_scale", False)),
+                                                   "vat_bps": int(product.get("vat_bps", 2000)),
+                                                   "qty": 1})
                     self.message = None
         await self.broadcast()
 
@@ -269,6 +309,131 @@ class Lane:
         return v
 
     # ------------------------------------------------------------------
+    # bagging area security scale
+    def scale_status(self) -> dict | None:
+        if self.scale is None:
+            return None
+        items_expected_g = sum(
+            0 if i.get("skip_scale") else int(i.get("weight_g", 0)) * i["qty"]
+            for i in self.session.items
+        )
+        expected_g = max(0, items_expected_g + self.session.scale_offset_g)
+        measured_g = self.scale.grams
+        diff_g = measured_g - expected_g
+        tolerance_g = (
+            self.scale_tolerance_g
+            if expected_g == 0
+            else max(self.scale_tolerance_g, int(round(expected_g * self.scale_tolerance_pct)))
+        )
+        if self.scale.fault:
+            status = "fault"
+        elif abs(diff_g) <= tolerance_g:
+            status = "ok"
+        elif diff_g < -tolerance_g:
+            status = "missing"
+        else:
+            status = "unexpected"
+        return {
+            "enabled": True,
+            "status": status,
+            "locked": status != "ok",
+            "expected_g": expected_g,
+            "items_expected_g": items_expected_g,
+            "measured_g": measured_g,
+            "raw_g": self.scale.raw_grams,
+            "tare_g": self.scale.tare_grams,
+            "diff_g": diff_g,
+            "tolerance_g": tolerance_g,
+            "overrides": self.session.scale_overrides,
+            "fault": self.scale.fault,
+        }
+
+    def check_scale_ready(self) -> None:
+        if self.scale is None or self.session.state != "scanning":
+            return
+        st = self.scale_status()
+        assert st is not None
+        if st["status"] == "fault":
+            raise LaneError("Bagging scale fault. Staff assistance needed.")
+        if st["status"] == "missing":
+            raise LaneError("Please place all scanned items in the bagging area.")
+        if st["status"] == "unexpected":
+            raise LaneError("Unexpected item in the bagging area. Please remove it or call staff.")
+
+    async def _on_scale_weight(self, _grams: int) -> None:
+        async with self._lock:
+            st = self.scale_status()
+            if st is None:
+                return
+            if self.session.state == "scanning":
+                if st["status"] == "fault":
+                    self._say("Bagging scale fault. Staff assistance needed.", "error")
+                    fault_msg = self.scale.fault or "unknown fault"
+                    self._log(f"Bagging scale fault: {fault_msg}", "error",
+                              fr=f"Panne de la balance d'ensachage : {fr_staff(fault_msg)}")
+                elif st["status"] == "unexpected":
+                    self._say("Unexpected item in the bagging area. Please remove it or call staff.", "warn")
+                    self._log(f"Unexpected weight in bagging area (+{st['diff_g']} g)", "warn",
+                              fr=f"Poids inattendu en zone d'ensachage (+{st['diff_g']} g)")
+                elif st["status"] == "ok" and self.message and self.message["text"] in self.SCALE_MESSAGES:
+                    self.message = None
+        await self.broadcast()
+
+    async def use_own_bag(self) -> None:
+        async with self._lock:
+            self._require("scanning")
+            if self.scale is None:
+                raise LaneError("No bagging scale is connected.")
+            if self.session.items:
+                raise LaneError("Own bag can only be tared before scanning items.")
+            if self.scale.fault:
+                raise LaneError("Bagging scale fault. Staff assistance needed.")
+            if self.scale.grams <= 0:
+                raise LaneError("Place your own bag on the bagging area first.")
+            if self.scale.grams > self.own_bag_max_g:
+                raise LaneError("Bag is too heavy to tare automatically. Please ask staff for help.")
+            bag_g = self.scale.grams
+            await self.scale.tare()
+            self.session.scale_offset_g = 0
+            self._log(f"Customer tared own bag ({bag_g} g)",
+                      fr=f"Sac personnel taré ({bag_g} g)")
+            self._say("Own bag registered. You can start scanning.", "ok")
+        await self.broadcast()
+
+    async def approve_scale_weight(self) -> None:
+        async with self._lock:
+            if self.scale is None:
+                raise LaneError("No bagging scale is connected.")
+            if self.scale.fault:
+                raise LaneError("Bagging scale fault. Staff assistance needed.")
+            before = self.scale_status()
+            assert before is not None
+            self.session.scale_offset_g = self.scale.grams - before["items_expected_g"]
+            self.session.scale_overrides += 1
+            self._say("Bagging weight approved by staff.", "ok")
+            self._log(
+                f"Staff approved bagging weight ({self.scale.grams} g vs {before['expected_g']} g expected)",
+                "warn",
+                fr=f"Poids en zone d'ensachage validé par le personnel ({self.scale.grams} g au lieu de {before['expected_g']} g attendus)",
+            )
+        await self.broadcast()
+
+    async def staff_tare_scale(self) -> None:
+        async with self._lock:
+            if self.scale is None:
+                raise LaneError("No bagging scale is connected.")
+            if self.scale.fault:
+                raise LaneError("Bagging scale fault. Staff assistance needed.")
+            before_g = self.scale.raw_grams
+            await self.scale.tare()
+            self.session.scale_offset_g = 0
+            if self.message and self.message["text"] in self.SCALE_MESSAGES:
+                self.message = None
+            self._log(f"Staff tared bagging scale at {before_g} g",
+                      fr=f"Le personnel a taré la balance d'ensachage à {before_g} g")
+        await self.broadcast()
+
+    # ------------------------------------------------------------------
     # paying
     async def pay_cash(self) -> None:
         async with self._lock:
@@ -277,6 +442,7 @@ class Lane:
                 raise LaneError("Scan an item first")
             if self.session.remaining == 0:
                 raise LaneError("Nothing left to pay")
+            self.check_scale_ready()
             self.session.state = "cash"
             self.message = None
             await self._refresh_allowed()
@@ -285,17 +451,34 @@ class Lane:
                       fr=f"Paiement en espèces commencé, {fmt_fr(self.session.remaining)} à payer")
         await self.broadcast()
 
-    async def pay_card(self) -> None:
+    def validate_card_payment(self, amount: int, method: str = "auto", pin: str | None = None) -> str:
+        """Enforce French CB rules: NFC <= 50.00 EUR, EMV chip + 4-digit PIN above."""
+        if method == "auto":
+            return "nfc" if amount <= NFC_LIMIT_CENTS else "emv_pin"
+        if method == "nfc":
+            if amount > NFC_LIMIT_CENTS:
+                raise LaneError("Contactless limit is €50.00. Please insert your card and enter your PIN.")
+            return "nfc"
+        if method == "emv_pin":
+            if not (isinstance(pin, str) and len(pin) == 4 and pin.isdigit()):
+                raise LaneError("Please enter a valid 4-digit card PIN.")
+            return "emv_pin"
+        raise LaneError("Unknown card payment method.")
+
+    async def pay_card(self, method: str = "auto", pin: str | None = None) -> None:
         async with self._lock:
             self._require("scanning", "cash")
             s = self.session
             if not s.items or s.remaining == 0:
                 raise LaneError("Nothing to pay")
+            if s.state == "scanning":
+                self.check_scale_ready()
+            amount = s.remaining
+            resolved_method = self.validate_card_payment(amount, method, pin)
             came_from = s.state
             await self.acceptor.disable()
             s.state = "card"
             self.message = None
-            amount = s.remaining
             self._log(f"Card payment of {fmt(amount)} started", fr=f"Paiement par carte de {fmt_fr(amount)} commencé")
         await self.broadcast()
 
@@ -305,7 +488,11 @@ class Lane:
             if ok:
                 s.card_paid += amount
                 s.card_ref = ref
-                self._log(f"Card approved {fmt(amount)} ({ref})", "ok", fr=f"Carte acceptée {fmt_fr(amount)} ({ref})")
+                s.card_method = resolved_method
+                mode_en = "NFC" if resolved_method == "nfc" else "EMV + PIN"
+                mode_fr = "Sans contact NFC" if resolved_method == "nfc" else "Puce EMV + PIN"
+                self._log(f"Card approved {fmt(amount)} ({mode_en}, {ref})", "ok",
+                          fr=f"Carte acceptée {fmt_fr(amount)} ({mode_fr}, {ref})")
                 await self._finish()
             else:
                 s.state = came_from
@@ -322,6 +509,7 @@ class Lane:
             self._require("scanning")
             if not self.session.items or self.session.remaining:
                 raise LaneError("Something is still left to pay")
+            self.check_scale_ready()
             await self._finish()
         await self.broadcast()
 
@@ -487,6 +675,8 @@ class Lane:
             if s.state == "scanning":
                 if s.vouchers_in or s.items:
                     s.items, s.vouchers_in = [], []
+                    s.scale_offset_g = 0
+                    s.scale_overrides = 0
                     self._log("Basket cleared", fr="Panier vidé")
                     self.message = None
             elif s.state == "cash":
@@ -519,17 +709,22 @@ class Lane:
             self._require("done")
             self.session = Session(id=self._new_id())
             self.message = None
+            if self.scale and hasattr(self.scale, "reset"):
+                await self.scale.reset()
         await self.broadcast()
 
     def _record(self) -> None:
         s = self.session
         tx = {
             "id": s.id, "lane": self.lane_id, "ts": time.time(), "cancelled": s.cancelled,
-            "items": s.items, "total": s.total, "cash_in": s.cash_in, "card_paid": s.card_paid,
-            "card_ref": s.card_ref, "vouchers_in": s.vouchers_in,
+            "items": s.items, "total": s.total, "vat": s.vat_summary,
+            "cash_in": s.cash_in, "card_paid": s.card_paid,
+            "card_ref": s.card_ref, "card_method": s.card_method, "vouchers_in": s.vouchers_in,
             "change_due": s.change_due, "change_given": {str(k): v for k, v in s.change_given.items()},
             "voucher_out": s.voucher_out["code"] if s.voucher_out else None,
             "rounding_gift": s.rounding_gift,
+            "bagging_weight_g": self.scale.grams if self.scale else None,
+            "scale_overrides": s.scale_overrides,
         }
         self.today()  # make sure today's totals are loaded before adding to them
         tx = seal(tx, self.log_status["last"])
@@ -633,6 +828,8 @@ class Lane:
         async with self._lock:
             self.recovery_alert = None
             await self.dispenser.clear_fault()
+            if self.scale:
+                await self.scale.clear_fault()
             self._log("Staff cleared the dispenser fault", fr="Le personnel a marqué les pannes comme traitées")
             if self.session.state == "cash":
                 await self._refresh_allowed()
@@ -679,6 +876,17 @@ class Lane:
             alerts.insert(0, {"level": "error", "denom": None, "kind": "fault", "text": self.printer_fault})
         if acc_fault := getattr(self.acceptor, "fault", None):
             alerts.insert(0, {"level": "error", "denom": None, "kind": "fault", "text": acc_fault})
+        if self.scale and self.scale.fault:
+            alerts.insert(0, {"level": "error", "denom": None, "kind": "fault",
+                              "text": "Bagging scale: " + self.scale.fault})
+        elif self.scale and s.state in ("scanning", "cash", "card"):
+            st = self.scale_status()
+            if st and st["status"] == "unexpected":
+                alerts.insert(0, {
+                    "level": "error", "denom": None, "kind": "scale",
+                    "text": f"Unexpected weight in bagging area (+{st['diff_g']} g)",
+                    "text_fr": f"Poids inattendu en zone d'ensachage (+{st['diff_g']} g)",
+                })
         for a in alerts:
             if a["kind"] == "fault":
                 a["text_fr"] = fr_staff(a["text"])
@@ -686,11 +894,14 @@ class Lane:
             "lane": self.lane_id,
             "session": {
                 "id": s.id, "state": s.state, "lang": s.lang, "items": s.items, "total": s.total,
+                "vat": s.vat_summary,
                 "cash_in": s.cash_in, "cash_total": s.cash_total, "card_paid": s.card_paid,
+                "card_method": s.card_method, "nfc_limit": NFC_LIMIT_CENTS,
                 "vouchers_in": s.vouchers_in, "paid": s.paid, "remaining": s.remaining,
                 "change_due": s.change_due,
                 "change_given": [{"denom": d, "count": n} for d, n in sorted(s.change_given.items(), reverse=True)],
                 "voucher_out": s.voucher_out, "cancelled": s.cancelled, "rounding_gift": s.rounding_gift,
+                "scale": self.scale_status(),
             },
             "accepted_now": self.accepted_now() if s.state == "cash" else [],
             "message": self.message,
@@ -703,6 +914,8 @@ class Lane:
                 "dispenser_fault_fr": fr_staff(self.dispenser.fault) if self.dispenser.fault else None,
                 "dispenser_jam_next": getattr(self.dispenser, "jam_next", False),
                 "card_mode": getattr(self.card, "mode", None),
+                "scale_fault": self.scale.fault if self.scale else None,
+                "scale_fault_fr": fr_staff(self.scale.fault) if (self.scale and self.scale.fault) else None,
             },
             "today": self.today(),
             "log": {k: self.log_status[k] for k in ("ok", "records", "why")},

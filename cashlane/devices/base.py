@@ -24,6 +24,7 @@ from typing import Awaitable, Callable
 CreditCallback = Callable[[int], Awaitable[None]]
 RejectCallback = Callable[[int | None, str], Awaitable[None]]
 EscrowCheck = Callable[[int], bool]
+ScaleCallback = Callable[[int], Awaitable[None]]
 
 
 class CashAcceptor(ABC):
@@ -70,3 +71,35 @@ class CardTerminal(ABC):
     @abstractmethod
     async def charge(self, amount: int) -> tuple[bool, str]:
         """Returns (approved, reference or decline reason)."""
+
+
+class BaggingScale(ABC):
+    """Load-cell security scale under the bagging area."""
+
+    def __init__(self) -> None:
+        self.on_weight: ScaleCallback | None = None
+
+    @property
+    @abstractmethod
+    def grams(self) -> int:
+        """Net measured weight in grams (raw minus tare)."""
+
+    @property
+    @abstractmethod
+    def raw_grams(self) -> int:
+        """Gross measured weight in grams before tare."""
+
+    @property
+    @abstractmethod
+    def tare_grams(self) -> int:
+        """Active tare offset in grams."""
+
+    @property
+    @abstractmethod
+    def fault(self) -> str | None: ...
+
+    @abstractmethod
+    async def tare(self) -> None: ...
+
+    @abstractmethod
+    async def clear_fault(self) -> None: ...

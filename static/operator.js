@@ -26,6 +26,12 @@ const T = {
     low: (d) => `${d} est presque vide.`,
     full: (d) => `Le monnayeur ${d} est plein. Les suivantes vont au coffre.`,
     cashbox_full: () => "Le coffre est presque plein. Videz-le bientôt.",
+    scaleTitle: "Balance d'ensachage",
+    approveScale: "Valider le poids",
+    tareScale: "Tarer la balance",
+    scaleStatus: (m, e, st, ov) => `Mesuré : ${m} g / Attendu : ${e} g · État : ${st} · Validations : ${ov}`,
+    scaleStates: { ok: "OK", missing: "Article manquant", unexpected: "Poids inattendu", fault: "Panne" },
+    scaleOff: "Balance désactivée.",
   },
   en: {
     switchTo: "Français", staff: "staff", signOut: "Sign out", signInTitle: "Staff sign in",
@@ -44,6 +50,12 @@ const T = {
     low: (d) => `${d} is running low.`,
     full: (d) => `${d} recycler is full. New ones go to the cashbox.`,
     cashbox_full: () => "Cashbox is nearly full. Empty it soon.",
+    scaleTitle: "Bagging scale",
+    approveScale: "Approve weight",
+    tareScale: "Tare scale",
+    scaleStatus: (m, e, st, ov) => `Measured: ${m} g / Expected: ${e} g · Status: ${st} · Overrides: ${ov}`,
+    scaleStates: { ok: "OK", missing: "Item missing", unexpected: "Unexpected item", fault: "Fault" },
+    scaleOff: "Scale disabled.",
   },
 };
 let lang = localStorage.getItem("staffLang") || "fr";
@@ -135,10 +147,22 @@ function render(S) {
   }));
 
   $("alerts").innerHTML = S.alerts.length
-    ? S.alerts.map((a) => `<li class="${a.level}">${esc(a.kind === "fault"
+    ? S.alerts.map((a) => `<li class="${a.level}">${esc(a.text
         ? (lang === "fr" && a.text_fr ? a.text_fr : a.text)
         : t(a.kind, label(a.denom)))}</li>`).join("")
     : `<li class="good">${t("allGood")}</li>`;
+
+  const sc = S.session.scale;
+  if (sc && sc.enabled) {
+    const stLabel = t("scaleStates")[sc.status] || sc.status;
+    $("scaleInfo").textContent = t("scaleStatus", sc.measured_g, sc.expected_g, stLabel, sc.overrides);
+    $("approveScale").disabled = !sc.locked || Boolean(sc.fault);
+    $("tareScale").disabled = Boolean(sc.fault);
+  } else {
+    $("scaleInfo").textContent = t("scaleOff");
+    $("approveScale").disabled = true;
+    $("tareScale").disabled = true;
+  }
 
   $("cashbox").innerHTML = inv.cashbox.length
     ? `<div class="inserted" style="justify-content:flex-start">${inv.cashbox.map((c) => `${piece(c.denom)} <span class="num">x ${c.count}</span>`).join("&nbsp;&nbsp;")}</div>
@@ -153,6 +177,8 @@ function render(S) {
 $("float").onclick = () => act("/api/op/float");
 $("empty").onclick = () => confirm(t("confirmEmpty")) && act("/api/op/empty-cashbox");
 $("clear").onclick = () => act("/api/op/clear-fault");
+$("approveScale").onclick = () => act("/api/op/scale/approve");
+$("tareScale").onclick = () => act("/api/op/scale/tare");
 
 applyLang();
 api("/api/op/check").then(startFeed).catch(() => askPin());

@@ -67,14 +67,25 @@ class Receipt:
 
 RECEIPT_TEXT = {
     "en": {"shop": "CashLane demo shop", "sale": "Sale", "cancelled": "PAYMENT CANCELLED", "total": "TOTAL",
-           "voucher": "Voucher", "cash": "Cash", "card": "Card", "refund": "Refund", "change": "Change",
+           "ht": "Subtotal (ex. VAT)", "vat": "Total VAT", "vat_rate": "VAT", "ht_short": "ex.",
+           "voucher": "Voucher", "cash": "Cash", "card": "Card", "card_nfc": "NFC", "card_emv": "EMV",
+           "refund": "Refund", "change": "Change",
            "rounded": "  incl. rounded up in your favour", "voucher_title": "CHANGE VOUCHER",
            "voucher_use": "Scan at any lane or show at the service desk", "thanks": "Thank you!"},
     "fr": {"shop": "CashLane magasin de démo", "sale": "Vente", "cancelled": "PAIEMENT ANNULÉ", "total": "TOTAL",
-           "voucher": "Bon", "cash": "Espèces", "card": "Carte", "refund": "Remboursement", "change": "Monnaie rendue",
+           "ht": "Total HT", "vat": "Total TVA", "vat_rate": "TVA", "ht_short": "HT",
+           "voucher": "Bon", "cash": "Espèces", "card": "Carte", "card_nfc": "NFC", "card_emv": "EMV",
+           "refund": "Remboursement", "change": "Monnaie rendue",
            "rounded": "  dont arrondi en votre faveur", "voucher_title": "BON DE MONNAIE",
            "voucher_use": "À scanner à une caisse ou à l'accueil", "thanks": "Merci de votre visite !"},
 }
+
+
+def _rate_text(bps: int, lang: str) -> str:
+    pct = f"{bps / 100:.2f}".rstrip("0").rstrip(".")
+    if lang == "fr":
+        pct = pct.replace(".", ",")
+    return pct + "%"
 
 
 def money_text(cents: int, lang: str) -> str:
@@ -99,13 +110,23 @@ def sale_receipt(s, lane_id: str, lang: str = "fr") -> bytes:
         for i in s.items:
             r.pair(f"{i['qty']} x {name(i)}", m(i["price"] * i["qty"]))
         r.rule().bold(True).size(1, 2).pair(T["total"], m(s.total)).size().bold(False).rule()
+        vat = s.vat_summary
+        for g in vat["rates"]:
+            rate_txt = _rate_text(g["bps"], lang)
+            r.pair(f"{T['vat_rate']} {rate_txt} ({T['ht_short']} {m(g['ht'])})", m(g["vat"]))
+        r.pair(T["ht"], m(vat["ht"]))
+        r.pair(T["vat"], m(vat["vat"]))
+        r.rule()
     for v in s.vouchers_in:
         r.pair(f"{T['voucher']} {v['code']}", m(v["amount"]))
     if s.cash_in:
         r.pair(T["cash"], m(s.cash_total))
         r.line("  " + " ".join(label(d) for d in s.cash_in))
     if s.card_paid:
-        r.pair(f"{T['card']} ({s.card_ref})", m(s.card_paid))
+        method = getattr(s, "card_method", None)
+        mode_tag = T["card_nfc"] if method == "nfc" else (T["card_emv"] if method == "emv_pin" else "")
+        ref_txt = f"{mode_tag} {s.card_ref}".strip()
+        r.pair(f"{T['card']} ({ref_txt})", m(s.card_paid))
     given = sum(d * n for d, n in s.change_given.items())
     if s.change_due or given:
         r.pair(T["refund"] if s.cancelled else T["change"], m(given))
